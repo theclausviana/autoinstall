@@ -1,142 +1,150 @@
 #cloud-config
 autoinstall:
-version: 1
+  version: 1
 
-identity:
-hostname: coolify-supabase
-username: ubuntu
-password: "$6$rounds=4096$YqS1Q6rQXz$V6XyZr5l2g9hR7u8KxT3Ywqf9lFjR8W3JpXz"
+  identity:
+    hostname: coolify-supabase
+    username: ubuntu
+    password: "$6$rounds=4096$YqS1Q6rQXz$V6XyZr5l2g9hR7u8KxT3Ywqf9lFjR8W3JpXz"
 
-ssh:
-install-server: true
-allow-pw: true
+  ssh:
+    install-server: true
+    allow-pw: true
 
-locale: pt_BR.UTF-8
-keyboard:
-layout: br
+  locale: pt_BR.UTF-8
+  keyboard:
+    layout: br
+  timezone: America/Manaus
 
-timezone: America/Manaus
+  storage:
+    layout:
+      name: direct
 
-storage:
-layout:
-name: direct
+  network:
+    version: 2
+    ethernets:
+      primary:
+        match:
+          name: "en*"
+        dhcp4: true
 
-network:
-version: 2
-ethernets:
-enp0s3:
-dhcp4: true
+  packages:
+    - curl
+    - git
+    - ca-certificates
+    - gnupg
+    - lsb-release
 
-packages:
-- curl
-- git
-- ca-certificates
-- gnupg
-- lsb-release
+  user-data:
+    disable_root: false
+    write_files:
+      - path: /home/ubuntu/apps/supabase/docker-compose.yml
+        owner: ubuntu:ubuntu
+        permissions: "0644"
+        content: |
+          version: "3.8"
 
-late-commands:
-- curtin in-target --target=/target -- bash -c "
-apt update;
+          services:
+            kong:
+              image: kong:3.9
+              restart: unless-stopped
+              networks:
+                - coolify
+              environment:
+                KONG_DATABASE: "off"
+                KONG_DECLARATIVE_CONFIG: /usr/local/kong/kong.yml
 
-```
-    # Docker
-    mkdir -p /etc/apt/keyrings;
-    curl -fsSL https://download.docker.com/linux/ubuntu/gpg | gpg --dearmor -o /etc/apt/keyrings/docker.gpg;
+            studio:
+              image: supabase/studio:latest
+              restart: unless-stopped
+              networks:
+                - coolify
+              environment:
+                SUPABASE_URL: http://kong:8000
 
-    echo \"deb [arch=\$(dpkg --print-architecture) signed-by=/etc/apt/keyrings/docker.gpg] https://download.docker.com/linux/ubuntu \$(lsb_release -cs) stable\" > /etc/apt/sources.list.d/docker.list;
+            db:
+              image: supabase/postgres:15
+              restart: unless-stopped
+              volumes:
+                - db-data:/var/lib/postgresql/data
+              environment:
+                POSTGRES_PASSWORD: postgres
+              networks:
+                - coolify
 
-    apt update;
-    apt install -y docker-ce docker-ce-cli containerd.io docker-buildx-plugin docker-compose-plugin;
+            auth:
+              image: supabase/gotrue:latest
+              restart: unless-stopped
+              networks:
+                - coolify
 
-    systemctl enable docker;
-    systemctl start docker;
+            rest:
+              image: postgrest/postgrest:latest
+              restart: unless-stopped
+              networks:
+                - coolify
 
-    usermod -aG docker ubuntu;
+            realtime:
+              image: supabase/realtime:latest
+              restart: unless-stopped
+              networks:
+                - coolify
 
-    # SSH com senha
-    sed -i 's/#PasswordAuthentication yes/PasswordAuthentication yes/g' /etc/ssh/sshd_config;
-    systemctl restart ssh;
+            storage:
+              image: supabase/storage-api:latest
+              restart: unless-stopped
+              networks:
+                - coolify
 
-    # instalar Coolify
-    su - ubuntu -c \"curl -fsSL https://cdn.coollabs.io/coolify/install.sh | bash\";
+          volumes:
+            db-data:
 
-    sleep 60;
+          networks:
+            coolify:
+              external: true
 
-    # Supabase interno (SEM PORTAS)
-    mkdir -p /home/ubuntu/apps/supabase;
-    chown -R ubuntu:ubuntu /home/ubuntu/apps;
+      - path: /usr/local/bin/bootstrap-coolify-supabase.sh
+        owner: root:root
+        permissions: "0755"
+        content: |
+          #!/usr/bin/env bash
+          set -euxo pipefail
 
-    cat << 'EOF' > /home/ubuntu/apps/supabase/docker-compose.yml
-```
+          export DEBIAN_FRONTEND=noninteractive
 
-version: '3.8'
+          apt-get update
+          apt-get install -y ca-certificates curl gnupg lsb-release
 
-services:
-kong:
-image: kong:3.9
-restart: unless-stopped
-networks:
-- coolify
-environment:
-KONG_DATABASE: off
-KONG_DECLARATIVE_CONFIG: /usr/local/kong/kong.yml
+          install -m 0755 -d /etc/apt/keyrings
+          curl -fsSL https://download.docker.com/linux/ubuntu/gpg | gpg --dearmor -o /etc/apt/keyrings/docker.gpg
+          chmod a+r /etc/apt/keyrings/docker.gpg
 
-studio:
-image: supabase/studio:latest
-restart: unless-stopped
-networks:
-- coolify
-environment:
-SUPABASE_URL: http://kong:8000
+          echo "deb [arch=$(dpkg --print-architecture) signed-by=/etc/apt/keyrings/docker.gpg] https://download.docker.com/linux/ubuntu $(. /etc/os-release && echo ${VERSION_CODENAME}) stable" > /etc/apt/sources.list.d/docker.list
 
-db:
-image: supabase/postgres:15
-restart: unless-stopped
-volumes:
-- db-data:/var/lib/postgresql/data
-environment:
-POSTGRES_PASSWORD: postgres
-networks:
-- coolify
+          apt-get update
+          apt-get install -y docker-ce docker-ce-cli containerd.io docker-buildx-plugin docker-compose-plugin
 
-auth:
-image: supabase/gotrue:latest
-restart: unless-stopped
-networks:
-- coolify
+          usermod -aG docker ubuntu
 
-rest:
-image: postgrest/postgrest:latest
-restart: unless-stopped
-networks:
-- coolify
+          install -m 0644 /dev/null /etc/ssh/sshd_config.d/99-password-auth.conf
+          echo "PasswordAuthentication yes" > /etc/ssh/sshd_config.d/99-password-auth.conf
 
-realtime:
-image: supabase/realtime:latest
-restart: unless-stopped
-networks:
-- coolify
+          systemctl enable docker
+          systemctl restart ssh || true
 
-storage:
-image: supabase/storage-api:latest
-restart: unless-stopped
-networks:
-- coolify
+          su - ubuntu -c "curl -fsSL https://cdn.coollabs.io/coolify/install.sh | bash"
 
-volumes:
-db-data:
+          for i in $(seq 1 30); do
+            if docker info >/dev/null 2>&1; then
+              break
+            fi
+            sleep 2
+          done
 
-networks:
-coolify:
-external: true
-EOF
+          docker network inspect coolify >/dev/null 2>&1 || docker network create coolify
+          su - ubuntu -c "cd /home/ubuntu/apps/supabase && docker compose up -d"
 
-```
-    chown -R ubuntu:ubuntu /home/ubuntu/apps/supabase;
-
-    su - ubuntu -c \"cd /home/ubuntu/apps/supabase && docker compose up -d\";
-  "
-```
-
-user-data:
-disable_root: false
+    runcmd:
+      - [mkdir, -p, /home/ubuntu/apps/supabase]
+      - [chown, -R, ubuntu:ubuntu, /home/ubuntu/apps]
+      - [/usr/local/bin/bootstrap-coolify-supabase.sh]
